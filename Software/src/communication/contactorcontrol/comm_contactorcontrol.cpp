@@ -788,9 +788,15 @@ void hold_pins_across_reset() {
       any_held = true;
     }
   }
+  // Chips that can hold a single IO in deep sleep (for example ESP32-C6) keep the
+  // gpio_hold_en() latch on their own and do not have the global enable.
+#if !SOC_GPIO_SUPPORT_HOLD_SINGLE_IO_IN_DSLP
   if (any_held) {
     gpio_deep_sleep_hold_en();  // keep the hold(s) engaged through the reset
   }
+#else
+  (void)any_held;
+#endif
 #endif
 }
 

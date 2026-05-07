@@ -649,7 +649,11 @@ static uint32_t init_native_can(CAN_Speed speed, gpio_num_t tx_pin, gpio_num_t r
 
   // TODO: check whether this is necessary? It seems to help with
   // reinitialization.
+#ifdef CONFIG_IDF_TARGET_ESP32C6
+  periph_module_reset(PERIPH_TWAI0_MODULE);
+#else
   periph_module_reset(PERIPH_TWAI_MODULE);
+#endif
 
   if (settingsespcan != nullptr) {
     delete settingsespcan;

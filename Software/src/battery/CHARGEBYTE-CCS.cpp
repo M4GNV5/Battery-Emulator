@@ -7,6 +7,49 @@
 /* Do not change code below unless you are sure what you are doing */
 // will store last time a 1s CAN Message was sent
 
+void ChargebyteCCSBattery::setupPrechargeI2C() {
+  i2c_master_bus_config_t bus_config = {
+      .i2c_port = -1,
+      .sda_io_num = (gpio_num_t)PRECHARGE_DAC_SDA,
+      .scl_io_num = (gpio_num_t)PRECHARGE_DAC_SCL,
+      .clk_source = I2C_CLK_SRC_DEFAULT,
+      .glitch_ignore_cnt = 7,
+      .intr_priority = 0,
+      .trans_queue_depth = 0,
+      .flags = {.enable_internal_pullup = true, .allow_pd = false},
+  };
+  if (i2c_new_master_bus(&bus_config, &prechargeI2CBus) != ESP_OK) {
+    logging.println("[CME-CCS] Failed initializing I2C bus");
+    return;
+  }
+
+  i2c_device_config_t dev_config = {
+      .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+      .device_address = PRECHARGE_DAC_ADDRESS,
+      .scl_speed_hz = 100000,
+      .scl_wait_us = 0,
+      .flags = {},
+  };
+  if (i2c_master_bus_add_device(prechargeI2CBus, &dev_config, &prechargeDacDev) == ESP_OK) {
+    logging.println("[CME-CCS] successfully initialized I2C DAC");
+  } else {
+    logging.println("[CME-CCS] Failed initializing I2C DAC");
+  }
+  setPrechargeVoltage(0, true);  // set 0V output and store in EEPROM
+
+  /*
+  dev_config.device_address = PRECHARGE_ADC_ADDRESS;
+  // MCP3421 config: continuous conversion, 12-bit resolution, gain 1x
+  uint8_t adcConfig = 0x10;
+  if (i2c_master_bus_add_device(prechargeI2CBus, &dev_config, &hvAdcDev) == ESP_OK &&
+      i2c_master_transmit(hvAdcDev, &adcConfig, 1, 100 / portTICK_PERIOD_MS) == ESP_OK) {
+    logging.println("[CME-CCS] successfully initialized I2C ADC");
+  } else {
+    logging.println("[CME-CCS] Failed initializing I2C ADC");
+  }
+  */
+}
+
 void ChargebyteCCSBattery::setPrechargeVoltage(uint16_t value, bool writeEEPROM) {
   if (!prechargeDacDev)
     return;
@@ -17,6 +60,18 @@ void ChargebyteCCSBattery::setPrechargeVoltage(uint16_t value, bool writeEEPROM)
   packet[2] = (value & 0x0F) << 4;
 
   i2c_master_transmit(prechargeDacDev, packet, 3, 100 / portTICK_PERIOD_MS);
+}
+
+// reads the latest conversion result of the MCP3421 (12-bit mode: two data bytes, sign extended)
+int32_t ChargebyteCCSBattery::readHvAdc() {
+  if (!hvAdcDev)
+    return 0;
+
+  uint8_t data[2];
+  if (i2c_master_receive(hvAdcDev, data, 2, 100 / portTICK_PERIOD_MS) != ESP_OK)
+    return 0;
+
+  return (int16_t)(((uint16_t)data[0] << 8) | data[1]);
 }
 
 void ChargebyteCCSBattery::dump_data() {
@@ -73,17 +128,17 @@ void ChargebyteCCSBattery::handle_precharge() {
   static uint16_t contactorCloseDelay = 0;
   if (inCharge) {
     if (contactorCloseDelay == 100)  // start precharging after 1s
-      digitalWrite(CCS_PRECHARGE_CONTACTOR_PIN(), HIGH);
+      digitalWrite(esp32hal->PRECHARGE_PIN(), HIGH);
     else if (contactorCloseDelay == 1000)  // fully connect after 10s
-      digitalWrite(CCS_MAIN_CONCTACTOR_PIN(), HIGH);
+      digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), HIGH);
     else if (contactorCloseDelay == 1200)  // turn off precharge contactor to reduce coil consumption
-      digitalWrite(CCS_PRECHARGE_CONTACTOR_PIN(), LOW);
+      digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
 
     if (contactorCloseDelay <= 1200)
       contactorCloseDelay++;
   } else if (contactorCloseDelay != 0) {
-    digitalWrite(CCS_PRECHARGE_CONTACTOR_PIN(), LOW);
-    digitalWrite(CCS_MAIN_CONCTACTOR_PIN(), LOW);
+    digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
+    digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), LOW);
     contactorCloseDelay = 0;
   }
 
@@ -98,10 +153,12 @@ void ChargebyteCCSBattery::handle_precharge() {
     }
     if (cpPpDisconnectDelay == 6000) {  // disconnect CP and PP after 10s
       logging.println("Detected charge abort, disconnecting CP and PP...");
-      digitalWrite(CCS_CP_PP_DISCONNECT_PIN(), HIGH);
+      digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), LOW);
+      digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), LOW);
     } else if (cpPpDisconnectDelay >= 6199) {  // reconnect after 1.9 more seconds
       logging.println("Recovering from charge abort, reconnecting CP and PP...");
-      digitalWrite(CCS_CP_PP_DISCONNECT_PIN(), LOW);
+      digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), HIGH);
+      digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), HIGH);
       wasInCharge = false;
       cpPpDisconnectDelay = 0;
     }
@@ -212,12 +269,14 @@ void ChargebyteCCSBattery::transmit_can(unsigned long now) {
 }
 
 void ChargebyteCCSBattery::setup() {
-  pinMode(CCS_PRECHARGE_CONTACTOR_PIN(), OUTPUT);
-  pinMode(CCS_MAIN_CONCTACTOR_PIN(), OUTPUT);
-  pinMode(CCS_CP_PP_DISCONNECT_PIN(), OUTPUT);
-  digitalWrite(CCS_PRECHARGE_CONTACTOR_PIN(), LOW);
-  digitalWrite(CCS_MAIN_CONCTACTOR_PIN(), LOW);
-  digitalWrite(CCS_CP_PP_DISCONNECT_PIN(), LOW);
+  pinMode(esp32hal->PRECHARGE_PIN(), OUTPUT);
+  pinMode(esp32hal->POSITIVE_CONTACTOR_PIN(), OUTPUT);
+  pinMode(esp32hal->CCS_CP_RELAY_PIN(), OUTPUT);
+  pinMode(esp32hal->CCS_PP_RELAY_PIN(), OUTPUT);
+  digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
+  digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), LOW);
+  digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), HIGH);
+  digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), HIGH);
 
   strncpy(datalayer.system.info.battery_protocol, "CCS using chargebyte CME/CCF", 63);
   datalayer.system.info.battery_protocol[63] = '\0';
@@ -237,35 +296,7 @@ void ChargebyteCCSBattery::setup() {
   datalayer.battery.status.temperature_min_dC = 200;
   datalayer.battery.status.temperature_max_dC = 200;
 
-  i2c_master_bus_config_t bus_config = {
-      .i2c_port = -1,
-      .sda_io_num = (gpio_num_t)PRECHARGE_DAC_SDA,
-      .scl_io_num = (gpio_num_t)PRECHARGE_DAC_SCL,
-      .clk_source = I2C_CLK_SRC_DEFAULT,
-      .glitch_ignore_cnt = 7,
-      .intr_priority = 0,
-      .trans_queue_depth = 0,
-      .flags = {.enable_internal_pullup = true, .allow_pd = false},
-  };
-  if (i2c_new_master_bus(&bus_config, &prechargeI2CBus) != ESP_OK) {
-    logging.println("[CME-CCS] Failed initializing I2C bus for DAC");
-    return;
-  }
-
-  i2c_device_config_t dev_config = {
-      .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-      .device_address = PRECHARGE_DAC_ADDRESS,
-      .scl_speed_hz = 400000,
-      .scl_wait_us = 0,
-      .flags = {},
-  };
-  if (i2c_master_bus_add_device(prechargeI2CBus, &dev_config, &prechargeDacDev) != ESP_OK) {
-    logging.println("[CME-CCS] Failed adding DAC device");
-    return;
-  }
-
-  logging.println("[CME-CCS] successfully initialized I2C DAC");
-  setPrechargeVoltage(0, true);
+  setupPrechargeI2C();
 }
 
 #endif
