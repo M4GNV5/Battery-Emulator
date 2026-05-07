@@ -192,7 +192,12 @@ static void check_ap_button() {
 
   if (!ap_button_inited) {
     // Configure lazily, after boot, so we never disturb GPIO0 strapping at reset.
+#ifdef CONFIG_IDF_TARGET_ESP32
+    // GPIO34 and up are input-only without internal pull-ups on the classic ESP32.
     pinMode(pin, (pin < GPIO_NUM_34) ? INPUT_PULLUP : INPUT);
+#else
+    pinMode(pin, INPUT_PULLUP);
+#endif
     ap_button_inited = true;
     return;  // let the pull-up settle before the first read
   }

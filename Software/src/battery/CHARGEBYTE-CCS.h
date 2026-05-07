@@ -18,7 +18,9 @@ class ChargebyteCCSBattery : public CanBattery {
 
  private:
   void dump_data();
+  void setupPrechargeI2C();
   void setPrechargeVoltage(uint16_t value, bool writeEEPROM = false);
+  int32_t readHvAdc();
 
   static constexpr const char* EVSE_ID = "DEDIYE42";
   static const int EVSE_MIN_VOLTAGE = 1500;  // in dV
@@ -27,19 +29,13 @@ class ChargebyteCCSBattery : public CanBattery {
   static const int EVSE_MAX_POWER = 100;     // in 100W
   static const int MIN_PACK_VOLTAGE_DV = 3000;
 
+  // TODO put these into hw_sbidi.h
   // the following configures pins for precharging the vehicle side
   // a MCP4725 is used for generating a voltage 0-3.3V
   // a QC05-5C is used for converting 0-3.3V to 0-500V
-  static const int PRECHARGE_DAC_SDA = 13;        // pin 13 for SDA of precharge MCP4725
-  static const int PRECHARGE_DAC_SCL = 19;        // pin 19 for SCL of precharge MCP4725
+  static const int PRECHARGE_DAC_SDA = 11;        // pin 13 for SDA of precharge MCP4725
+  static const int PRECHARGE_DAC_SCL = 10;        // pin 19 for SCL of precharge MCP4725
   static const int PRECHARGE_DAC_ADDRESS = 0x61;  // I2C address of precharge MCP4725
-
-  // the following configures pins for precharging the inverter side
-  // battery voltage and two DC contactors are used. negative is connected all the time
-  // we differ from the official STARK CMR pins
-  virtual gpio_num_t CCS_PRECHARGE_CONTACTOR_PIN() { return esp32hal->POSITIVE_CONTACTOR_PIN(); }
-  virtual gpio_num_t CCS_MAIN_CONCTACTOR_PIN() { return esp32hal->NEGATIVE_CONTACTOR_PIN(); }
-  virtual gpio_num_t CCS_CP_PP_DISCONNECT_PIN() { return esp32hal->BMS_POWER(); }
 
   CAN_frame CHARGEBYTE_307 = {.FD = false,
                               .ext_ID = true,
@@ -122,8 +118,10 @@ class ChargebyteCCSBattery : public CanBattery {
   uint16_t soc = 0;
   uint32_t energyCapacity_Wh = 20000;
 
+  // for controlling external precharge board
   i2c_master_bus_handle_t prechargeI2CBus = nullptr;
   i2c_master_dev_handle_t prechargeDacDev = nullptr;
+  i2c_master_dev_handle_t hvAdcDev = nullptr;
 };
 
 #endif

@@ -1559,6 +1559,9 @@ static bool render_live(CheckedHtml& content) {
 #ifdef HW_WAVESHARE
     content += " running on Waveshare ESP32-S3-RS485-CAN";
 #endif  // HW_WAVESHARE
+#ifdef HW_SBIDI
+    content += " running on sBidi";
+#endif  // HW_SBIDI
     if (datalayer.system.info.CPU_measurement_enabled) {
       content += " @ " + String(datalayer.system.info.CPU_temperature, 1) + " &deg;C";
     }

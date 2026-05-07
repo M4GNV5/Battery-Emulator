@@ -13,9 +13,12 @@
 // We need to use #ifdef trickery since the SPI buses are only defined on the
 // respective architectures.
 // The spare ESP32 SPI buses are called HSPI and VSPI, whereas on a ESP32S3
-// they are called FSPI and HSPI.
-#ifdef CONFIG_IDF_TARGET_ESP32S3
+// they are called FSPI and HSPI. The ESP32C6 only has a single spare bus (FSPI).
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
 #define DEFAULT_MCP2515_BUS HSPI
+#define DEFAULT_MCP2517_BUS FSPI
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+#define DEFAULT_MCP2515_BUS FSPI
 #define DEFAULT_MCP2517_BUS FSPI
 #else
 #define DEFAULT_MCP2515_BUS VSPI
@@ -170,6 +173,10 @@ class Esp32Hal {
   // ADC2 cannot be read while Wi-Fi is running.
   virtual gpio_num_t SHUNT_ADC_PIN() { return GPIO_NUM_NC; }
 #endif  // SMALL_FLASH_DEVICE
+
+  // CCS support pins
+  virtual gpio_num_t CCS_CP_RELAY_PIN() { return GPIO_NUM_NC; }
+  virtual gpio_num_t CCS_PP_RELAY_PIN() { return GPIO_NUM_NC; }
 
   // Contactor handling
   virtual gpio_num_t POSITIVE_CONTACTOR_PIN() { return GPIO_NUM_NC; }

@@ -16,7 +16,12 @@
 // Host unit tests do not have ESP-IDF UART headers or hardware, so the actual
 // UART RS485 mode setup is compiled only for firmware builds.
 #ifndef UNIT_TEST
+#if SOC_UART_HP_NUM > 2
 static constexpr uart_port_t RS485_UART_NUM = UART_NUM_2;
+#else
+// Chips with only two HP UARTs (for example ESP32-C6) map Serial2 to the LP UART.
+static constexpr uart_port_t RS485_UART_NUM = LP_UART_NUM_0;
+#endif
 #endif
 
 static gpio_num_t rs485_de_pin = GPIO_NUM_NC;
