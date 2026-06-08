@@ -31,11 +31,13 @@ class ChargebyteCCSBattery : public CanBattery {
 
   // TODO put these into hw_sbidi.h
   // the following configures pins for precharging the vehicle side
-  // a MCP4725 is used for generating a voltage 0-3.3V
-  // a QC05-5C is used for converting 0-3.3V to 0-500V
-  static const int PRECHARGE_DAC_SDA = 11;        // pin 13 for SDA of precharge MCP4725
-  static const int PRECHARGE_DAC_SCL = 10;        // pin 19 for SCL of precharge MCP4725
-  static const int PRECHARGE_DAC_ADDRESS = 0x61;  // I2C address of precharge MCP4725
+  // a MCP4725 is used for generating a voltage 0-5V
+  // a QC05-5C is used for converting 0-5V to 0-500V
+  // a MCP3421 is used for reading back the generated voltage scaled down to 0-2V
+  static const int PRECHARGE_I2C_SDA = 11;        // pin 11 for SDA
+  static const int PRECHARGE_I2C_SCL = 10;        // pin 10 for SCL
+  static const int PRECHARGE_DAC_ADDRESS = 0x60;  // I2C address of precharge MCP4725
+  static const int PRECHARGE_ADC_ADDRESS = 0x68;  // I2C address of HV measurement MCP3421
 
   CAN_frame CHARGEBYTE_307 = {.FD = false,
                               .ext_ID = true,
@@ -109,6 +111,8 @@ class ChargebyteCCSBattery : public CanBattery {
   bool hasLowLevelError = false;
   bool inPrecharge = false;
   bool inCharge = false;
+
+  uint32_t measured_voltage_dV = 0;
   uint16_t precharge_dV = 0;
   uint16_t targetVoltage_dV = 0;
   uint16_t targetCurrent_dA = 0;
