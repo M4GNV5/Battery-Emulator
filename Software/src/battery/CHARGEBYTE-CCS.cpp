@@ -10,8 +10,8 @@
 void ChargebyteCCSBattery::setupPrechargeI2C() {
   i2c_master_bus_config_t bus_config = {
       .i2c_port = -1,
-      .sda_io_num = (gpio_num_t)PRECHARGE_DAC_SDA,
-      .scl_io_num = (gpio_num_t)PRECHARGE_DAC_SCL,
+      .sda_io_num = (gpio_num_t)PRECHARGE_I2C_SDA,
+      .scl_io_num = (gpio_num_t)PRECHARGE_I2C_SCL,
       .clk_source = I2C_CLK_SRC_DEFAULT,
       .glitch_ignore_cnt = 7,
       .intr_priority = 0,
@@ -87,7 +87,9 @@ void ChargebyteCCSBattery::dump_data() {
   logging.println();
 
   logging.print("[CME-CCS] [Values] ");
-  logging.print("precharge_dV = ");
+  logging.print("measured_voltage_dV = ");
+  logging.print(measured_voltage_dV);
+  logging.print(", precharge_dV = ");
   logging.print(precharge_dV);
   logging.print(", targetVoltage_dV = ");
   logging.print(targetVoltage_dV);
@@ -116,10 +118,17 @@ void ChargebyteCCSBattery::handle_precharge() {
     if (prechargePos <= 4090)
       prechargePos += 4;
 
+    // 4095 is ADC max in 12-bit resolution which resembles 500V
+    int32_t adcValue = readHvAdc();
+    measured_voltage_dV = adcValue * 500 / 4095;
+
+    // TODO use the value read from hvAdc to reach the actual desired precharge voltage
     setPrechargeVoltage(prechargePos);
 
     logging.print("[CME-CCS] setting precharge to ");
     logging.println(prechargePos);
+    logging.print("[CME-CCS] measured HV ADC value ");
+    logging.println(adcValue);
   } else if (prechargePos != 0) {
     prechargePos = 0;
     setPrechargeVoltage(0);

@@ -5,7 +5,7 @@
 
 class SbidiHal : public Esp32Hal {
  public:
-  const char* name() { return "Stark CMR Module"; }
+  const char* name() { return "sBidi"; }
 
   // ESP32-C6 is single-core; pin all tasks to core 0.
   virtual int CORE_FUNCTION_CORE() override { return 0; }
@@ -29,12 +29,13 @@ class SbidiHal : public Esp32Hal {
   virtual gpio_num_t CAN_RX_PIN() { return GPIO_NUM_2; }
 
   // CCS support pins
-  virtual gpio_num_t CCS_CP_RELAY_PIN() { return GPIO_NUM_20; }
-  virtual gpio_num_t CCS_PP_RELAY_PIN() { return GPIO_NUM_21; }
+  virtual gpio_num_t CCS_CP_RELAY_PIN() { return GPIO_NUM_21; }
+  virtual gpio_num_t CCS_PP_RELAY_PIN() { return GPIO_NUM_6; }
 
   // Contactor handling
-  virtual gpio_num_t POSITIVE_CONTACTOR_PIN() { return GPIO_NUM_18; }
-  virtual gpio_num_t PRECHARGE_PIN() { return GPIO_NUM_19; }
+  virtual gpio_num_t NEGATIVE_CONTACTOR_PIN() { return GPIO_NUM_18; }
+  virtual gpio_num_t POSITIVE_CONTACTOR_PIN() { return GPIO_NUM_19; }
+  virtual gpio_num_t PRECHARGE_PIN() { return GPIO_NUM_20; }
 
   // TODO I2C
   // Automatic precharging
