@@ -108,8 +108,6 @@ void ChargebyteCCSBattery::dump_data() {
   logging.println();
 }
 
-// this is called every 10ms. We precharge from 1200 to 4095 in 7.24s which refers to 0 to 500V.
-// according to our tests e.g. a Tesla M3 allows 12 seconds of precharging before aborting
 void ChargebyteCCSBattery::handle_precharge() {
   static uint16_t prechargePos = 0;
   if (inPrecharge) {
@@ -122,7 +120,16 @@ void ChargebyteCCSBattery::handle_precharge() {
     int32_t adcValue = readHvAdc();
     measured_voltage_dV = adcValue * 500 / 4095;
 
-    // TODO use the value read from hvAdc to reach the actual desired precharge voltage
+    int32_t distance = (int32_t)precharge_dV - (int32_t)measured_voltage_dV;
+    if (distance > 1000 && prechargePos < 4095)
+      prechargePos += 16;
+    else if (distance > 100 && prechargePos < 4095)
+      prechargePos += 4;
+    else if (distance > 0 && prechargePos < 4095)
+      prechargePos += 1;
+    else if (distance < 0 && prechargePos > 0)
+      prechargePos -= 1;
+
     setPrechargeVoltage(prechargePos);
 
     logging.print("[CME-CCS] setting precharge to ");
@@ -136,18 +143,24 @@ void ChargebyteCCSBattery::handle_precharge() {
 
   static uint16_t contactorCloseDelay = 0;
   if (inCharge) {
-    if (contactorCloseDelay == 100)  // start precharging after 1s
+    if (contactorCloseDelay == 100) {
+      // start precharging after 1s
       digitalWrite(esp32hal->PRECHARGE_PIN(), HIGH);
-    else if (contactorCloseDelay == 1000)  // fully connect after 10s
+    } else if (contactorCloseDelay == 1000) {
+      // fully connect after 10s
+      digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), HIGH);
       digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), HIGH);
-    else if (contactorCloseDelay == 1200)  // turn off precharge contactor to reduce coil consumption
+    } else if (contactorCloseDelay == 1200) {
+      // turn off precharge contactor to reduce coil consumption
       digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
+    }
 
     if (contactorCloseDelay <= 1200)
       contactorCloseDelay++;
   } else if (contactorCloseDelay != 0) {
     digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
     digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), LOW);
+    digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), LOW);
     contactorCloseDelay = 0;
   }
 
@@ -159,19 +172,22 @@ void ChargebyteCCSBattery::handle_precharge() {
   } else if (wasInCharge && cpPpDisconnectDelay <= 6200) {
     if (cpPpDisconnectDelay == 0) {
       logging.println("Detected charge abort, waiting for 60 seconds...");
+      cpPpDisconnectDelay++;
     }
     if (cpPpDisconnectDelay == 6000) {  // disconnect CP and PP after 10s
       logging.println("Detected charge abort, disconnecting CP and PP...");
       digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), LOW);
       digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), LOW);
+      cpPpDisconnectDelay++;
     } else if (cpPpDisconnectDelay >= 6199) {  // reconnect after 1.9 more seconds
       logging.println("Recovering from charge abort, reconnecting CP and PP...");
       digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), HIGH);
       digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), HIGH);
       wasInCharge = false;
       cpPpDisconnectDelay = 0;
+    } else {
+      cpPpDisconnectDelay++;
     }
-    cpPpDisconnectDelay++;
   }
 }
 
@@ -280,10 +296,12 @@ void ChargebyteCCSBattery::transmit_can(unsigned long now) {
 void ChargebyteCCSBattery::setup() {
   pinMode(esp32hal->PRECHARGE_PIN(), OUTPUT);
   pinMode(esp32hal->POSITIVE_CONTACTOR_PIN(), OUTPUT);
+  pinMode(esp32hal->NEGATIVE_CONTACTOR_PIN(), OUTPUT);
   pinMode(esp32hal->CCS_CP_RELAY_PIN(), OUTPUT);
   pinMode(esp32hal->CCS_PP_RELAY_PIN(), OUTPUT);
   digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
   digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), LOW);
+  digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), LOW);
   digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), HIGH);
   digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), HIGH);
 
@@ -291,8 +309,8 @@ void ChargebyteCCSBattery::setup() {
   datalayer.system.info.battery_protocol[63] = '\0';
   datalayer.battery.info.min_design_voltage_dV = 1000;
   datalayer.battery.info.max_design_voltage_dV = 5000;
-  datalayer.battery.info.max_cell_voltage_mV = 4200;
   datalayer.battery.info.min_cell_voltage_mV = 3200;
+  datalayer.battery.info.max_cell_voltage_mV = 4200;
 
   // fake data
   datalayer.battery.info.number_of_cells = 4;
