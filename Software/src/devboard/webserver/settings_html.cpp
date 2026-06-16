@@ -1271,6 +1271,8 @@ const char* getCANInterfaceName(CAN_Interface interface) {
   switch (interface) {
     case CAN_NATIVE:
       return "CAN";
+    case CAN_NATIVE1:
+      return "CAN 2 (Native)";
     case CANFD_NATIVE:
       return "CAN-FD Native";
     case CAN_ADDON_MCP2515:
@@ -1987,7 +1989,7 @@ String qnhck_zero_text(uint16_t zero_mV) {
       const wrap = el && el.closest(cls);
       return !!wrap && getComputedStyle(wrap).display !== 'none';
     };
-    const isCan = (v) => v >= 3 && v <= 7; //comm_interface::CanNative .. CanFdAddonMcp2518_2
+    const isCan = (v) => v >= 3 && v <= 8; //comm_interface::CanNative .. CanNative1
     const batt = document.querySelector('select[name="BATTCOMM"]');
     const dbl = document.querySelector('input[name="DBLBTR"]');
     const tri = document.querySelector('input[name="TRIBTR"]');

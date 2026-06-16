@@ -718,7 +718,7 @@ void init_webserver() {
           };
           auto isCan = [](uint32_t interface) {
             return interface >= (uint32_t)comm_interface::CanNative &&
-                   interface <= (uint32_t)comm_interface::CanFdAddonMcp2518_2;
+                   interface <= (uint32_t)comm_interface::CanNative1;
           };
 
           auto batteryType =

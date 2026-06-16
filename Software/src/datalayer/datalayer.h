@@ -408,6 +408,8 @@ struct DATALAYER_SYSTEM_INFO_TYPE {
   bool can_native_send_fail = false;
   /** bool, Native CAN experienced repeated tx/rx errors flag */
   bool can_native_bus_error = false;
+  /** bool, Second native CAN (ESP32-C6 TWAI1) failed to send flag */
+  bool can_native1_send_fail = false;
   /** bool, MCP2515 CAN failed to send flag */
   bool can_2515_send_fail = false;
   /** bool, MCP2515 CAN experienced repeated tx/rx errors flag */
