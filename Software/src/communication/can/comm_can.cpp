@@ -35,6 +35,9 @@ struct CanReceiverRegistration {
 static std::multimap<CAN_Interface, CanReceiverRegistration> can_receivers;
 
 static void receive_frame_can_native();
+#ifdef CONFIG_IDF_TARGET_ESP32C6
+static void receive_frame_can_native1();
+#endif
 static void receive_frame_can_addon();
 static void receive_frame_canfd_addon();
 static void receive_frame_canfd_addon_2();
@@ -56,6 +59,12 @@ static uint32_t quartz_frequency;
 
 static MCP2515_Lite* can2515 = nullptr;
 static SPIClass* SPI2515;
+
+#ifdef CONFIG_IDF_TARGET_ESP32C6
+static uint32_t init_native_can1(CAN_Speed speed, gpio_num_t tx_pin, gpio_num_t rx_pin);
+static ACAN_ESP32_Settings* settingsespcan1 = nullptr;
+static bool native_can1_initialized = false;
+#endif
 
 static SPIClass* SPI2517;
 static ACAN2517FD* canfd = nullptr;
@@ -116,6 +125,40 @@ bool init_CAN() {
       return false;
     }
   }
+
+#ifdef CONFIG_IDF_TARGET_ESP32C6
+  auto native1It = can_receivers.find(CAN_NATIVE1);
+  if (native1It != can_receivers.end()) {
+    auto se_pin = esp32hal->CAN1_SE_PIN();
+    auto tx_pin = esp32hal->CAN1_TX_PIN();
+    auto rx_pin = esp32hal->CAN1_RX_PIN();
+
+    if (se_pin != GPIO_NUM_NC) {
+      if (!esp32hal->alloc_pins("CAN1", se_pin)) {
+        return false;
+      }
+      pinMode(se_pin, OUTPUT);
+      digitalWrite(se_pin, LOW);
+    }
+
+    if (!esp32hal->alloc_pins("CAN1", tx_pin, rx_pin)) {
+      return false;
+    }
+
+    const uint32_t errorCode = init_native_can1(native1It->second.speed, tx_pin, rx_pin);
+    if (errorCode == 0) {
+      native_can1_initialized = true;
+      logging.println("Native Can 1 ok");
+      logging.print("Actual bit rate:    ");
+      logging.print(settingsespcan1->actualBitRate());
+      logging.println(" bit/s");
+    } else {
+      logging.print("Error Native Can 1: 0x");
+      logging.println(errorCode, HEX);
+      return false;
+    }
+  }
+#endif
 
   // Add-on CAN interface (via MCP2515)
 
@@ -331,6 +374,25 @@ void transmit_can_frame_to_interface(const CAN_frame* tx_frame, CAN_Interface in
         datalayer.system.info.can_native_send_fail = true;
       }
     } break;
+#ifdef CONFIG_IDF_TARGET_ESP32C6
+    case CAN_NATIVE1: {
+      if (tx_frame->DLC > sizeof(CANMessage::data)) {
+        datalayer.system.info.can_native1_send_fail = true;
+        break;
+      }
+      CANMessage frame;
+      frame.id = tx_frame->ID;
+      frame.ext = tx_frame->ext_ID;
+      frame.len = tx_frame->DLC;
+      for (uint8_t i = 0; i < frame.len; i++) {
+        frame.data[i] = tx_frame->data.u8[i];
+      }
+
+      if (!ACAN_ESP32::can1.tryToSend(frame)) {
+        datalayer.system.info.can_native1_send_fail = true;
+      }
+    } break;
+#endif
     case CAN_ADDON_MCP2515: {
       if (tx_frame->DLC > sizeof(MCP2515_Lite_Frame::data)) {
         // Same as CAN_NATIVE: an FD-length frame cannot travel over the MCP2515.
@@ -389,6 +451,12 @@ void receive_can() {
     receive_frame_can_native();  // Receive CAN messages from native CAN port
   }
 
+#ifdef CONFIG_IDF_TARGET_ESP32C6
+  if (native_can1_initialized) {
+    receive_frame_can_native1();  // Receive CAN messages from second native CAN port (TWAI1)
+  }
+#endif
+
   if (can2515) {
     receive_frame_can_addon();  // Receive CAN messages on add-on MCP2515 chip
   }
@@ -433,6 +501,29 @@ receive_frame_can_native() {  // This section checks if we have a complete CAN m
     datalayer.system.info.can_native_bus_error = true;
   }
 }
+
+#ifdef CONFIG_IDF_TARGET_ESP32C6
+static void receive_frame_can_native1() {  // Checks for a complete CAN message incoming on the second native CAN port (TWAI1)
+  CANMessage frame;
+
+  if (ACAN_ESP32::can1.available()) {
+    if (ACAN_ESP32::can1.receive(frame)) {
+
+      CAN_frame rx_frame;
+      rx_frame.ID = frame.id;
+      rx_frame.ext_ID = frame.ext;
+      rx_frame.DLC = frame.len;
+      rx_frame.FD = false;
+      for (uint8_t i = 0; i < frame.len && i < 8; i++) {
+        rx_frame.data.u8[i] = frame.data[i];
+      }
+
+      //message incoming, pass it on to the handler
+      map_can_frame_to_variable(&rx_frame, CAN_NATIVE1);
+    }
+  }
+}
+#endif
 
 static void
 receive_frame_can_addon() {  // This section checks if we have a complete CAN message incoming on add-on CAN port
@@ -644,6 +735,12 @@ void stop_can() {
     ACAN_ESP32::can.end();
   }
 
+#ifdef CONFIG_IDF_TARGET_ESP32C6
+  if (can_receivers.find(CAN_NATIVE1) != can_receivers.end()) {
+    ACAN_ESP32::can1.end();
+  }
+#endif
+
   if (can2515) {
     can2515->pause(true);
   }
@@ -661,6 +758,12 @@ void restart_can() {
   if (can_receivers.find(CAN_NATIVE) != can_receivers.end()) {
     ACAN_ESP32::can.begin(*settingsespcan);
   }
+
+#ifdef CONFIG_IDF_TARGET_ESP32C6
+  if (can_receivers.find(CAN_NATIVE1) != can_receivers.end()) {
+    ACAN_ESP32::can1.begin(*settingsespcan1);
+  }
+#endif
 
   if (can2515) {
     can2515->pause(false);
@@ -704,6 +807,31 @@ static uint32_t init_native_can(CAN_Speed speed, gpio_num_t tx_pin, gpio_num_t r
   return ACAN_ESP32::can.begin(*settingsespcan);
 }
 
+#ifdef CONFIG_IDF_TARGET_ESP32C6
+// Initialize the second native CAN interface (TWAI1) with the given speed and
+// pins. This can be called repeatedly to change the interface speed (as some
+// batteries require).
+static uint32_t init_native_can1(CAN_Speed speed, gpio_num_t tx_pin, gpio_num_t rx_pin) {
+
+  // TODO: check whether this is necessary? It seems to help with
+  // reinitialization.
+  periph_module_reset(PERIPH_TWAI1_MODULE);
+
+  if (settingsespcan1 != nullptr) {
+    delete settingsespcan1;
+  }
+
+  // Create a new settings object (as it does the bitrate calcs in the constructor)
+  settingsespcan1 = new ACAN_ESP32_Settings((int)speed * 1000UL);
+  settingsespcan1->mRequestedCANMode = ACAN_ESP32_Settings::NormalMode;
+  settingsespcan1->mTxPin = tx_pin;
+  settingsespcan1->mRxPin = rx_pin;
+
+  // (Re)start the CAN interface
+  return ACAN_ESP32::can1.begin(*settingsespcan1);
+}
+#endif
+
 // Change the speed of the given CAN interface. Returns true if successful.
 bool change_can_speed(CAN_Interface interface, CAN_Speed speed) {
   if (interface == CAN_Interface::CAN_NATIVE && settingsespcan != nullptr) {
@@ -719,6 +847,19 @@ bool change_can_speed(CAN_Interface interface, CAN_Speed speed) {
     can2515->changeSpeed({(int)speed * 1000UL, quartz_frequency});
     return true;
   }
+
+#ifdef CONFIG_IDF_TARGET_ESP32C6
+  if (interface == CAN_Interface::CAN_NATIVE1 && settingsespcan1 != nullptr) {
+    // Reinitialize the second native CAN interface with the new speed
+    const uint32_t errorCode = init_native_can1(speed, settingsespcan1->mTxPin, settingsespcan1->mRxPin);
+    if (errorCode != 0) {
+      logging.print("Error Native Can 1: 0x");
+      logging.println(errorCode, HEX);
+      return false;
+    }
+    return true;
+  }
+#endif
 
   return false;
 }

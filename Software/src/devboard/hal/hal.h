@@ -122,6 +122,11 @@ class Esp32Hal {
   virtual gpio_num_t CAN_RX_PIN() { return GPIO_NUM_NC; }
   virtual gpio_num_t CAN_SE_PIN() { return GPIO_NUM_NC; }
 
+  // Second native CAN port (TWAI1), only available on the ESP32-C6
+  virtual gpio_num_t CAN1_TX_PIN() { return GPIO_NUM_NC; }
+  virtual gpio_num_t CAN1_RX_PIN() { return GPIO_NUM_NC; }
+  virtual gpio_num_t CAN1_SE_PIN() { return GPIO_NUM_NC; }
+
   // CAN_ADDON
   // SPI bus number of MCP2515
   virtual uint8_t MCP2515_BUS() { return DEFAULT_MCP2515_BUS; }

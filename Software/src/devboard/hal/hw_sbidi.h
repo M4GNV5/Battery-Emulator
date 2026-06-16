@@ -28,6 +28,10 @@ class SbidiHal : public Esp32Hal {
   virtual gpio_num_t CAN_TX_PIN() { return GPIO_NUM_3; }
   virtual gpio_num_t CAN_RX_PIN() { return GPIO_NUM_2; }
 
+  // Second native CAN port (ESP32-C6 TWAI1)
+  virtual gpio_num_t CAN1_TX_PIN() { return GPIO_NUM_23; }
+  virtual gpio_num_t CAN1_RX_PIN() { return GPIO_NUM_22; }
+
   // CCS support pins
   virtual gpio_num_t CCS_CP_RELAY_PIN() { return GPIO_NUM_21; }
   virtual gpio_num_t CCS_PP_RELAY_PIN() { return GPIO_NUM_6; }
@@ -49,20 +53,14 @@ class SbidiHal : public Esp32Hal {
   virtual gpio_num_t LED_PIN() { return GPIO_NUM_NC; }
   virtual uint8_t LED_MAX_BRIGHTNESS() { return 40; }
 
-  std::vector<comm_interface> available_interfaces() {
-    return {comm_interface::Modbus, comm_interface::RS485, comm_interface::CanNative};
-  }
+  std::vector<comm_interface> available_interfaces() { return {comm_interface::CanNative, comm_interface::CanNative1}; }
 
   virtual const char* name_for_comm_interface(comm_interface comm) {
     switch (comm) {
       case comm_interface::CanNative:
-        return "CAN 1 (Native)";
-      case comm_interface::CanFdNative:
-        return "";
-      case comm_interface::CanAddonMcp2515:
-        return "";
-      case comm_interface::CanFdAddonMcp2518:
-        return "";
+        return "Internal CAN";
+      case comm_interface::CanNative1:
+        return "Inverter CAN";
     }
     return Esp32Hal::name_for_comm_interface(comm);
   }

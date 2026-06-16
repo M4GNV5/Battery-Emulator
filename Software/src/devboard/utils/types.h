@@ -27,6 +27,7 @@ enum class comm_interface {
   CanAddonMcp2515 = 5,
   CanFdAddonMcp2518 = 6,
   CanFdAddonMcp2518_2 = 7,
+  CanNative1 = 8,
   Highest
 };
 
@@ -94,8 +95,11 @@ enum CAN_Interface {
   // 2nd add-on CAN-FD MCP2518 sharing bus with above
   CANFD_ADDON_MCP2518_2 = 4,
 
+  // Second native CAN port (TWAI1), only available on the ESP32-C6
+  CAN_NATIVE1 = 5,
+
   // No CAN interface
-  NO_CAN_INTERFACE = 5
+  NO_CAN_INTERFACE = 6
 };
 
 extern const char* getCANInterfaceName(CAN_Interface interface);
