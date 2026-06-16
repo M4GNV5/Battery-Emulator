@@ -118,12 +118,12 @@ void ChargebyteCCSBattery::handle_precharge() {
 
     // 4095 is ADC max in 12-bit resolution which resembles 500V
     int32_t adcValue = readHvAdc();
-    measured_voltage_dV = adcValue * 500 / 4095;
+    measured_voltage_dV = adcValue * 5000 / 4095;
 
     int32_t distance = (int32_t)precharge_dV - (int32_t)measured_voltage_dV;
-    if (distance > 1000 && prechargePos < 4095)
+    if (distance > 1000 && prechargePos < 4095 - 16)
       prechargePos += 16;
-    else if (distance > 100 && prechargePos < 4095)
+    else if (distance > 100 && prechargePos < 4095 - 4)
       prechargePos += 4;
     else if (distance > 0 && prechargePos < 4095)
       prechargePos += 1;
@@ -143,25 +143,28 @@ void ChargebyteCCSBattery::handle_precharge() {
 
   static uint16_t contactorCloseDelay = 0;
   if (inCharge) {
-    if (contactorCloseDelay == 100) {
-      // start precharging after 1s
-      digitalWrite(esp32hal->PRECHARGE_PIN(), HIGH);
-    } else if (contactorCloseDelay == 1000) {
-      // fully connect after 10s
+    if (contactorCloseDelay == 100)  // connect negative first
       digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), HIGH);
+    else if (contactorCloseDelay == 200)  // start precharging after 2s
+      digitalWrite(esp32hal->PRECHARGE_PIN(), HIGH);
+    else if (contactorCloseDelay == 1000)  // fully connect after 10s
       digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), HIGH);
-    } else if (contactorCloseDelay == 1200) {
-      // turn off precharge contactor to reduce coil consumption
+    else if (contactorCloseDelay == 1200)  // turn off precharge contactor to reduce coil consumption
       digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
-    }
 
     if (contactorCloseDelay <= 1200)
       contactorCloseDelay++;
-  } else if (contactorCloseDelay != 0) {
-    digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
-    digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), LOW);
-    digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), LOW);
-    contactorCloseDelay = 0;
+  } else {
+    if (contactorCloseDelay == 1) {
+      digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
+      digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), LOW);
+      digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), LOW);
+    }
+
+    if (contactorCloseDelay > 300)
+      contactorCloseDelay = 300;
+    else if (contactorCloseDelay > 0)
+      contactorCloseDelay--;
   }
 
   static bool wasInCharge = false;
@@ -170,11 +173,12 @@ void ChargebyteCCSBattery::handle_precharge() {
     wasInCharge = true;
     cpPpDisconnectDelay = 0;
   } else if (wasInCharge && cpPpDisconnectDelay <= 6200) {
-    if (cpPpDisconnectDelay == 0) {
+    if (emulator_pause_status == PAUSING || emulator_pause_status == PAUSED) {
+      wasInCharge = false;
+    } else if (cpPpDisconnectDelay == 0) {
       logging.println("Detected charge abort, waiting for 60 seconds...");
       cpPpDisconnectDelay++;
-    }
-    if (cpPpDisconnectDelay == 6000) {  // disconnect CP and PP after 10s
+    } else if (cpPpDisconnectDelay == 6000) {  // disconnect CP and PP after 10s
       logging.println("Detected charge abort, disconnecting CP and PP...");
       digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), LOW);
       digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), LOW);
@@ -209,12 +213,17 @@ void ChargebyteCCSBattery::update_values() {
   CHARGEBYTE_302.data.u8[2] = presentVoltage_dV & 0xff;
   CHARGEBYTE_302.data.u8[3] = presentVoltage_dV >> 8;
 
+  if (emulator_pause_status == PAUSING || emulator_pause_status == PAUSED)
+    CHARGEBYTE_302.data.u8[5] = 2;  // shutdown
+  else
+    CHARGEBYTE_302.data.u8[5] = 1;  // ready
+
   if (inPrecharge)
     datalayer.battery.status.real_bms_status = BMS_STANDBY;
   else if (inCharge)
     datalayer.battery.status.real_bms_status = BMS_ACTIVE;
-  else if (hasLowLevelError || hasChargebyteError)
-    datalayer.battery.status.real_bms_status = BMS_FAULT;
+  //else if (hasLowLevelError || hasChargebyteError)
+  //  datalayer.battery.status.real_bms_status = BMS_FAULT;
   else
     datalayer.battery.status.real_bms_status = BMS_DISCONNECTED;
 
