@@ -10,6 +10,9 @@
 class ChargebyteCCSBattery : public CanBattery {
  public:
   virtual void setup(void);
+  virtual bool supports_contactor_close(void) { return true; };
+  virtual void request_open_contactors();
+  virtual void request_close_contactors();
   virtual void handle_precharge(void);
   virtual void handle_incoming_can_frame(CAN_frame rx_frame);
   virtual void update_values();

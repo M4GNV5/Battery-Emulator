@@ -111,15 +111,15 @@ void ChargebyteCCSBattery::dump_data() {
 void ChargebyteCCSBattery::handle_precharge() {
   static uint16_t prechargePos = 0;
   if (inPrecharge) {
-    if (prechargePos < 1200)
-      prechargePos = 1200;
+    if (prechargePos < 256)
+      prechargePos = 256;
     if (prechargePos <= 4090)
       prechargePos += 4;
 
     // 4095 is ADC max in 12-bit resolution which resembles 500V
-    int32_t adcValue = readHvAdc();
-    measured_voltage_dV = adcValue * 5000 / 4095;
+    //measured_voltage_dV = readHvAdc() * 5000 / 4095;
 
+    /*
     int32_t distance = (int32_t)precharge_dV - (int32_t)measured_voltage_dV;
     if (distance > 1000 && prechargePos < 4095 - 16)
       prechargePos += 16;
@@ -129,13 +129,14 @@ void ChargebyteCCSBattery::handle_precharge() {
       prechargePos += 1;
     else if (distance < 0 && prechargePos > 0)
       prechargePos -= 1;
+    */
 
     setPrechargeVoltage(prechargePos);
 
     logging.print("[CME-CCS] setting precharge to ");
     logging.println(prechargePos);
-    logging.print("[CME-CCS] measured HV ADC value ");
-    logging.println(adcValue);
+    //logging.print("[CME-CCS] measured HV ADC value ");
+    //logging.println(adcValue);
   } else if (prechargePos != 0) {
     prechargePos = 0;
     setPrechargeVoltage(0);
@@ -181,12 +182,12 @@ void ChargebyteCCSBattery::handle_precharge() {
     } else if (cpPpDisconnectDelay == 6000) {  // disconnect CP and PP after 10s
       logging.println("Detected charge abort, disconnecting CP and PP...");
       digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), LOW);
-      digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), LOW);
+      //digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), LOW);
       cpPpDisconnectDelay++;
     } else if (cpPpDisconnectDelay >= 6199) {  // reconnect after 1.9 more seconds
       logging.println("Recovering from charge abort, reconnecting CP and PP...");
       digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), HIGH);
-      digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), HIGH);
+      //digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), HIGH);
       wasInCharge = false;
       cpPpDisconnectDelay = 0;
     } else {
@@ -195,10 +196,44 @@ void ChargebyteCCSBattery::handle_precharge() {
   }
 }
 
+void ChargebyteCCSBattery::request_open_contactors() {
+  if (digitalRead(esp32hal->PRECHARGE_PIN()) == HIGH) {
+    logging.println("[CCS-CME] manual contactor open: precharge");
+    digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
+  } else if (digitalRead(esp32hal->POSITIVE_CONTACTOR_PIN()) == HIGH) {
+    logging.println("[CCS-CME] manual contactor open: positive");
+    digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), LOW);
+  } else if (digitalRead(esp32hal->NEGATIVE_CONTACTOR_PIN()) == HIGH) {
+    logging.println("[CCS-CME] manual contactor open: negative");
+    digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), LOW);
+  } else if (digitalRead(esp32hal->CCS_CP_RELAY_PIN()) == HIGH) {
+    logging.println("[CCS-CME] manual contactor open: CP");
+    digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), LOW);
+  }
+}
+
+void ChargebyteCCSBattery::request_close_contactors() {
+  if (digitalRead(esp32hal->CCS_CP_RELAY_PIN()) == LOW) {
+    logging.println("[CCS-CME] manual contactor close: CP");
+    digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), HIGH);
+  } else if (digitalRead(esp32hal->NEGATIVE_CONTACTOR_PIN()) == LOW) {
+    logging.println("[CCS-CME] manual contactor close: negative");
+    digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), HIGH);
+  } else if (digitalRead(esp32hal->PRECHARGE_PIN()) == LOW) {
+    logging.println("[CCS-CME] manual contactor close: precharge");
+    digitalWrite(esp32hal->PRECHARGE_PIN(), HIGH);
+  } else if (digitalRead(esp32hal->POSITIVE_CONTACTOR_PIN()) == LOW) {
+    logging.println("[CCS-CME] manual contactor close: posiive");
+    digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), HIGH);
+  }
+}
+
 void ChargebyteCCSBattery::update_values() {
   dump_data();
 
-  static uint16_t presentVoltage_dV = 0;
+  static uint16_t presentVoltage_dV = datalayer.battery.status.voltage_dV;
+  // XXX currently we send a fake precharge voltage, some cars accept this
+  // without real precharging. Maybe make this configurable?
   if (inPrecharge && precharge_dV <= EVSE_MAX_VOLTAGE && precharge_dV > 0)
     presentVoltage_dV = precharge_dV;
   else if (inCharge && user_selected_shunt_type != ShuntType::None)
@@ -222,8 +257,8 @@ void ChargebyteCCSBattery::update_values() {
     datalayer.battery.status.real_bms_status = BMS_STANDBY;
   else if (inCharge)
     datalayer.battery.status.real_bms_status = BMS_ACTIVE;
-  //else if (hasLowLevelError || hasChargebyteError)
-  //  datalayer.battery.status.real_bms_status = BMS_FAULT;
+  else if (hasLowLevelError || hasChargebyteError)
+    datalayer.battery.status.real_bms_status = BMS_FAULT;
   else
     datalayer.battery.status.real_bms_status = BMS_DISCONNECTED;
 
@@ -312,10 +347,11 @@ void ChargebyteCCSBattery::setup() {
   digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), LOW);
   digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), LOW);
   digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), HIGH);
-  digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), HIGH);
+  digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), LOW);  //HIGH);
 
   strncpy(datalayer.system.info.battery_protocol, "CCS using chargebyte CME/CCF", 63);
   datalayer.system.info.battery_protocol[63] = '\0';
+  datalayer.battery.status.voltage_dV = 3500;
   datalayer.battery.info.min_design_voltage_dV = 1000;
   datalayer.battery.info.max_design_voltage_dV = 5000;
   datalayer.battery.info.min_cell_voltage_mV = 3200;
