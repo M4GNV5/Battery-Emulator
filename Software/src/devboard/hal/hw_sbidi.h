@@ -12,9 +12,6 @@ class SbidiHal : public Esp32Hal {
   virtual int MODBUS_CORE() override { return 0; }
   virtual int WIFICORE() override { return 0; }
 
-  //Always enable BMS power on Stark CMR, it does not collide with any pin definitions
-  virtual bool always_enable_bms_power() { return true; }
-
   // Not needed, GPIO 16 has hardware pullup for PSRAM compatibility
   virtual gpio_num_t PIN_5V_EN() { return GPIO_NUM_NC; }
 
@@ -35,13 +32,14 @@ class SbidiHal : public Esp32Hal {
   // CCS support pins
   virtual gpio_num_t CCS_CP_RELAY_PIN() { return GPIO_NUM_21; }
   virtual gpio_num_t CCS_PP_RELAY_PIN() { return GPIO_NUM_6; }
+  virtual gpio_num_t CCS_I2C_SDA_PIN() { return GPIO_NUM_11; }
+  virtual gpio_num_t CCS_I2C_SCL_PIN() { return GPIO_NUM_10; }
 
   // Contactor handling
-  virtual gpio_num_t NEGATIVE_CONTACTOR_PIN() { return GPIO_NUM_18; }
+  virtual gpio_num_t NEGATIVE_CONTACTOR_PIN() { return GPIO_NUM_NC; }
   virtual gpio_num_t POSITIVE_CONTACTOR_PIN() { return GPIO_NUM_19; }
   virtual gpio_num_t PRECHARGE_PIN() { return GPIO_NUM_20; }
 
-  // TODO I2C
   // Automatic precharging
   virtual gpio_num_t HIA4V1_PIN() { return GPIO_NUM_NC; }
   virtual gpio_num_t INVERTER_DISCONNECT_CONTACTOR_PIN() { return GPIO_NUM_NC; }
@@ -52,6 +50,8 @@ class SbidiHal : public Esp32Hal {
   // LED
   virtual gpio_num_t LED_PIN() { return GPIO_NUM_NC; }
   virtual uint8_t LED_MAX_BRIGHTNESS() { return 40; }
+
+  virtual gpio_num_t BMS_POWER() { return GPIO_NUM_NC; }
 
   std::vector<comm_interface> available_interfaces() { return {comm_interface::CanNative, comm_interface::CanNative1}; }
 

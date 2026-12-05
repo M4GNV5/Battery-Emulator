@@ -183,6 +183,9 @@ class Esp32Hal {
   // CCS support pins
   virtual gpio_num_t CCS_CP_RELAY_PIN() { return GPIO_NUM_NC; }
   virtual gpio_num_t CCS_PP_RELAY_PIN() { return GPIO_NUM_NC; }
+  // I2C bus to the CCS precharge DAC and HV measurement ADC
+  virtual gpio_num_t CCS_I2C_SDA_PIN() { return GPIO_NUM_NC; }
+  virtual gpio_num_t CCS_I2C_SCL_PIN() { return GPIO_NUM_NC; }
 
   // Contactor handling
   virtual gpio_num_t POSITIVE_CONTACTOR_PIN() { return GPIO_NUM_NC; }
