@@ -1,17 +1,23 @@
+#include <cstdint>
 #ifndef SMALL_FLASH_DEVICE
 
-#include "CHARGEBYTE-CCS.h"
 #include "../datalayer/datalayer.h"
 #include "../shunt/Shunt.h"
+#include "CHARGEBYTE-CCS.h"
 
 /* Do not change code below unless you are sure what you are doing */
 // will store last time a 1s CAN Message was sent
 
 void ChargebyteCCSBattery::setupPrechargeI2C() {
+  if (esp32hal->CCS_I2C_SDA_PIN() == GPIO_NUM_NC || esp32hal->CCS_I2C_SCL_PIN() == GPIO_NUM_NC) {
+    logging.println("[CME-CCS] no precharge I2C pins on this board, precharge disabled");
+    return;
+  }
+
   i2c_master_bus_config_t bus_config = {
       .i2c_port = -1,
-      .sda_io_num = (gpio_num_t)PRECHARGE_I2C_SDA,
-      .scl_io_num = (gpio_num_t)PRECHARGE_I2C_SCL,
+      .sda_io_num = esp32hal->CCS_I2C_SDA_PIN(),
+      .scl_io_num = esp32hal->CCS_I2C_SCL_PIN(),
       .clk_source = I2C_CLK_SRC_DEFAULT,
       .glitch_ignore_cnt = 7,
       .intr_priority = 0,
@@ -37,17 +43,18 @@ void ChargebyteCCSBattery::setupPrechargeI2C() {
   }
   setPrechargeVoltage(0, true);  // set 0V output and store in EEPROM
 
-  /*
   dev_config.device_address = PRECHARGE_ADC_ADDRESS;
-  // MCP3421 config: continuous conversion, 12-bit resolution, gain 1x
-  uint8_t adcConfig = 0x10;
+  uint8_t adcConfig = HV_ADC_CONFIG;
   if (i2c_master_bus_add_device(prechargeI2CBus, &dev_config, &hvAdcDev) == ESP_OK &&
       i2c_master_transmit(hvAdcDev, &adcConfig, 1, 100 / portTICK_PERIOD_MS) == ESP_OK) {
     logging.println("[CME-CCS] successfully initialized I2C ADC");
   } else {
-    logging.println("[CME-CCS] Failed initializing I2C ADC");
+    logging.println("[CME-CCS] Failed initializing I2C ADC, precharge disabled");
+    if (hvAdcDev) {
+      i2c_master_bus_rm_device(hvAdcDev);
+      hvAdcDev = nullptr;
+    }
   }
-  */
 }
 
 void ChargebyteCCSBattery::setPrechargeVoltage(uint16_t value, bool writeEEPROM) {
@@ -62,16 +69,27 @@ void ChargebyteCCSBattery::setPrechargeVoltage(uint16_t value, bool writeEEPROM)
   i2c_master_transmit(prechargeDacDev, packet, 3, 100 / portTICK_PERIOD_MS);
 }
 
-// reads the latest conversion result of the MCP3421 (12-bit mode: two data bytes, sign extended)
-int32_t ChargebyteCCSBattery::readHvAdc() {
-  if (!hvAdcDev)
-    return 0;
+// reads the latest conversion result of the MCP3421 (12/14-bit mode: two data bytes, sign extended,
+// followed by the config byte whose RDY bit is cleared when the result is new)
+void ChargebyteCCSBattery::updateHvMeasurement() {
+  static int ticksSinceSample = HV_ADC_STALE_TICKS;
 
-  uint8_t data[2];
-  if (i2c_master_receive(hvAdcDev, data, 2, 100 / portTICK_PERIOD_MS) != ESP_OK)
-    return 0;
+  uint8_t data[3];
+  hvSampleFresh =
+      hvAdcDev && i2c_master_receive(hvAdcDev, data, 3, 10 / portTICK_PERIOD_MS) == ESP_OK && (data[2] & 0x80) == 0;
+  if (hvSampleFresh) {
+    ticksSinceSample = 0;
+    int32_t raw = max((int16_t)0, (int16_t)(((uint16_t)data[0] << 8) | data[1]));
+    // V_hv = raw * LSB * (top + bottom) / bottom, scaled from uV to dV
+    measured_voltage_dV = (uint32_t)((int64_t)raw * HV_ADC_LSB_UV * (HV_DIVIDER_TOP_OHM + HV_DIVIDER_BOTTOM_OHM) /
+                                     ((int64_t)HV_DIVIDER_BOTTOM_OHM * 100000));
+  } else if (ticksSinceSample < HV_ADC_STALE_TICKS) {
+    ticksSinceSample++;
+  }
 
-  return (int16_t)(((uint16_t)data[0] << 8) | data[1]);
+  hvMeasurementValid = ticksSinceSample < HV_ADC_STALE_TICKS;
+  if (!hvMeasurementValid)
+    measured_voltage_dV = 0;
 }
 
 void ChargebyteCCSBattery::dump_data() {
@@ -89,6 +107,7 @@ void ChargebyteCCSBattery::dump_data() {
   logging.print("[CME-CCS] [Values] ");
   logging.print("measured_voltage_dV = ");
   logging.print(measured_voltage_dV);
+  logging.print(hvMeasurementValid ? "" : " (invalid)");
   logging.print(", precharge_dV = ");
   logging.print(precharge_dV);
   logging.print(", targetVoltage_dV = ");
@@ -109,34 +128,27 @@ void ChargebyteCCSBattery::dump_data() {
 }
 
 void ChargebyteCCSBattery::handle_precharge() {
+  updateHvMeasurement();
+
+  // step the DAC towards the requested precharge voltage once per fresh ADC sample.
+  // without a valid measurement the output is kept off.
   static uint16_t prechargePos = 0;
-  if (inPrecharge) {
-    if (prechargePos < 256)
-      prechargePos = 256;
-    if (prechargePos <= 4090)
-      prechargePos += 4;
+  if (inPrecharge && hvMeasurementValid) {
+    if (hvSampleFresh) {
+      int32_t distance = (int32_t)precharge_dV - (int32_t)measured_voltage_dV;
+      if (distance > 1000 && prechargePos < 4095 - 16)  // > 100V below
+        prechargePos += 16;
+      else if (distance > 100 && prechargePos < 4095 - 4)  // > 10V below
+        prechargePos += 4;
+      else if (distance > 0 && prechargePos < 4095)
+        prechargePos += 1;
+      else if (distance < -100 && prechargePos >= 4)  // > 10V above
+        prechargePos -= 4;
+      else if (distance < 0 && prechargePos > 0)
+        prechargePos -= 1;
 
-    // 4095 is ADC max in 12-bit resolution which resembles 500V
-    //measured_voltage_dV = readHvAdc() * 5000 / 4095;
-
-    /*
-    int32_t distance = (int32_t)precharge_dV - (int32_t)measured_voltage_dV;
-    if (distance > 1000 && prechargePos < 4095 - 16)
-      prechargePos += 16;
-    else if (distance > 100 && prechargePos < 4095 - 4)
-      prechargePos += 4;
-    else if (distance > 0 && prechargePos < 4095)
-      prechargePos += 1;
-    else if (distance < 0 && prechargePos > 0)
-      prechargePos -= 1;
-    */
-
-    setPrechargeVoltage(prechargePos);
-
-    logging.print("[CME-CCS] setting precharge to ");
-    logging.println(prechargePos);
-    //logging.print("[CME-CCS] measured HV ADC value ");
-    //logging.println(adcValue);
+      setPrechargeVoltage(prechargePos);
+    }
   } else if (prechargePos != 0) {
     prechargePos = 0;
     setPrechargeVoltage(0);
@@ -144,9 +156,7 @@ void ChargebyteCCSBattery::handle_precharge() {
 
   static uint16_t contactorCloseDelay = 0;
   if (inCharge) {
-    if (contactorCloseDelay == 100)  // connect negative first
-      digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), HIGH);
-    else if (contactorCloseDelay == 200)  // start precharging after 2s
+    if (contactorCloseDelay == 100)  // start precharging after 1s
       digitalWrite(esp32hal->PRECHARGE_PIN(), HIGH);
     else if (contactorCloseDelay == 1000)  // fully connect after 10s
       digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), HIGH);
@@ -159,7 +169,6 @@ void ChargebyteCCSBattery::handle_precharge() {
     if (contactorCloseDelay == 1) {
       digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
       digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), LOW);
-      digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), LOW);
     }
 
     if (contactorCloseDelay > 300)
@@ -179,15 +188,15 @@ void ChargebyteCCSBattery::handle_precharge() {
     } else if (cpPpDisconnectDelay == 0) {
       logging.println("Detected charge abort, waiting for 60 seconds...");
       cpPpDisconnectDelay++;
-    } else if (cpPpDisconnectDelay == 6000) {  // disconnect CP and PP after 10s
+    } else if (cpPpDisconnectDelay == 6000) {  // disconnect CP and PP after 60s
       logging.println("Detected charge abort, disconnecting CP and PP...");
       digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), LOW);
-      //digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), LOW);
+      digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), LOW);
       cpPpDisconnectDelay++;
     } else if (cpPpDisconnectDelay >= 6199) {  // reconnect after 1.9 more seconds
       logging.println("Recovering from charge abort, reconnecting CP and PP...");
       digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), HIGH);
-      //digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), HIGH);
+      digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), HIGH);
       wasInCharge = false;
       cpPpDisconnectDelay = 0;
     } else {
@@ -203,9 +212,6 @@ void ChargebyteCCSBattery::request_open_contactors() {
   } else if (digitalRead(esp32hal->POSITIVE_CONTACTOR_PIN()) == HIGH) {
     logging.println("[CCS-CME] manual contactor open: positive");
     digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), LOW);
-  } else if (digitalRead(esp32hal->NEGATIVE_CONTACTOR_PIN()) == HIGH) {
-    logging.println("[CCS-CME] manual contactor open: negative");
-    digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), LOW);
   } else if (digitalRead(esp32hal->CCS_CP_RELAY_PIN()) == HIGH) {
     logging.println("[CCS-CME] manual contactor open: CP");
     digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), LOW);
@@ -216,9 +222,6 @@ void ChargebyteCCSBattery::request_close_contactors() {
   if (digitalRead(esp32hal->CCS_CP_RELAY_PIN()) == LOW) {
     logging.println("[CCS-CME] manual contactor close: CP");
     digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), HIGH);
-  } else if (digitalRead(esp32hal->NEGATIVE_CONTACTOR_PIN()) == LOW) {
-    logging.println("[CCS-CME] manual contactor close: negative");
-    digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), HIGH);
   } else if (digitalRead(esp32hal->PRECHARGE_PIN()) == LOW) {
     logging.println("[CCS-CME] manual contactor close: precharge");
     digitalWrite(esp32hal->PRECHARGE_PIN(), HIGH);
@@ -231,10 +234,12 @@ void ChargebyteCCSBattery::request_close_contactors() {
 void ChargebyteCCSBattery::update_values() {
   dump_data();
 
-  static uint16_t presentVoltage_dV = datalayer.battery.status.voltage_dV;
-  // XXX currently we send a fake precharge voltage, some cars accept this
-  // without real precharging. Maybe make this configurable?
-  if (inPrecharge && precharge_dV <= EVSE_MAX_VOLTAGE && precharge_dV > 0)
+  static uint16_t presentVoltage_dV = 0;
+  // report the real car side voltage when the HV ADC works. Without it fall back to
+  // sending a fake precharge voltage, some cars accept this without real precharging.
+  if (hvMeasurementValid)
+    presentVoltage_dV = measured_voltage_dV;
+  else if (inPrecharge && precharge_dV <= EVSE_MAX_VOLTAGE && precharge_dV > 0)
     presentVoltage_dV = precharge_dV;
   else if (inCharge && user_selected_shunt_type != ShuntType::None)
     presentVoltage_dV = datalayer.shunt.measured_voltage_dV;
@@ -296,7 +301,8 @@ void ChargebyteCCSBattery::handle_incoming_can_frame(CAN_frame rx_frame) {
         hasChargebyteError = true;
       break;
     case 0x202:
-      soc = rx_frame.data.u8[0] * 50;
+      if (rx_frame.data.u8[0] * 50 < 10000)
+        soc = rx_frame.data.u8[0] * 50;
       break;
     case 0x201:
       targetCurrent_dA = ((uint16_t)rx_frame.data.u8[1] << 8) | rx_frame.data.u8[0];
@@ -306,10 +312,14 @@ void ChargebyteCCSBattery::handle_incoming_can_frame(CAN_frame rx_frame) {
     case 0x200:
       maxCurrent_dA = ((uint16_t)rx_frame.data.u8[1] << 8) | rx_frame.data.u8[0];
       maxPower_W = (((uint32_t)rx_frame.data.u8[3] << 8) | rx_frame.data.u8[2]) * 100;
+      if (maxPower_W == UINT16_MAX * 100)
+        maxPower_W = 10000;
       maxVoltage_dV = ((uint16_t)rx_frame.data.u8[5] << 8) | rx_frame.data.u8[4];
       break;
     case 0x203:
       energyCapacity_Wh = ((uint16_t)rx_frame.data.u8[1] << 8) | rx_frame.data.u8[0];
+      if (energyCapacity_Wh == UINT16_MAX)
+        energyCapacity_Wh = 50000;
       break;
     default:
       isChargebyteFrame = false;
@@ -340,14 +350,12 @@ void ChargebyteCCSBattery::transmit_can(unsigned long now) {
 void ChargebyteCCSBattery::setup() {
   pinMode(esp32hal->PRECHARGE_PIN(), OUTPUT);
   pinMode(esp32hal->POSITIVE_CONTACTOR_PIN(), OUTPUT);
-  pinMode(esp32hal->NEGATIVE_CONTACTOR_PIN(), OUTPUT);
   pinMode(esp32hal->CCS_CP_RELAY_PIN(), OUTPUT);
   pinMode(esp32hal->CCS_PP_RELAY_PIN(), OUTPUT);
   digitalWrite(esp32hal->PRECHARGE_PIN(), LOW);
   digitalWrite(esp32hal->POSITIVE_CONTACTOR_PIN(), LOW);
-  digitalWrite(esp32hal->NEGATIVE_CONTACTOR_PIN(), LOW);
   digitalWrite(esp32hal->CCS_CP_RELAY_PIN(), HIGH);
-  digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), LOW);  //HIGH);
+  digitalWrite(esp32hal->CCS_PP_RELAY_PIN(), HIGH);
 
   strncpy(datalayer.system.info.battery_protocol, "CCS using chargebyte CME/CCF", 63);
   datalayer.system.info.battery_protocol[63] = '\0';
